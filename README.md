@@ -141,7 +141,8 @@ account-switcher swap backup
 account-switcher prefs diff
 account-switcher prefs review
 
-# ADDITIVE launch: spawn target without quitting others (side-by-side mode)
+# ADDITIVE launch: spawn target without quitting others (side-by-side mode);
+# a tag that is already running is brought forward, never opened twice
 account-switcher launch backup
 
 # Account check: which account each tag's profile is recorded as signed into
@@ -225,6 +226,20 @@ tag=backup pid=4242 front=yes account="Backup" status=match
   tag's account): the label, in double quotes, of the account the profile
   is recorded as signed into (the tag's own label, or another tag's label
   on a `MISMATCH`); or `unrecognized`, or `unknown`. Labels only, never ids.
+
+**When the tag is already running, `launch` opens nothing.** A second
+instance on the same profile folder would resume the same sessions, so every
+session would run twice. `launch <tag>` checks first: when the tag is
+running, it says `Using the running instance for '<tag>' (PID <n>); not
+opening another.`, skips the wait, brings that instance forward the same
+way, and ends with the same line, its `pid` being the running instance. If
+that instance has no window, click its icon in the Dock to open one. A
+profile already running more than once is named with its PIDs (quit all but
+one), and the first is used. When `launch` can't tell whether the tag is
+running (an instance whose profile is unknown, or a process table it can't
+read), it refuses with exit `1` and opens nothing; `account-switcher list`
+shows the instances. `--force` overrides only the account check, never this
+one.
 
 To bring the window forward it tries, in order, and stops at the first that
 the check confirms: `lsappinfo setfront` for that process; an AppKit
@@ -622,7 +637,7 @@ run sends every disagreement to review, never to a whole-file copy.
 
 | Command | Profile settings files | Prior copy | Sync state | History log |
 |---|---|---|---|---|
-| `launch <tag>` | not read, not written | not touched | not touched | `LAUNCH` row |
+| `launch <tag>` | not read, not written | not touched | not touched | `LAUNCH` row (none when the tag was already running) |
 | `swap <tag>` | after every instance quit, before the launch: reads every profile, updates `<tag>` (may be `primary`); `--no-mirror` skips it | replaced in `<tag>` | read and updated | `PREFS_SYNC` row (and `CLONE_PREFS` for a tag other than primary) |
 | `clone-prefs [src] <tgt>` | reads every profile, updates `<tgt>`; `src` drives only the extension and worktree copy | replaced in `<tgt>` | read and updated | `PREFS_SYNC` and `CLONE_PREFS` rows |
 | `prefs diff [--all]` | read only | not touched | read only | none |
@@ -766,7 +781,7 @@ non-ASCII characters are rejected (prevents shell injection in the
 | Subcommand | Action |
 |---|---|
 | `swap <tag> [flags]` | Quit current, run the settings step for the target (see § Settings sync between profiles), launch target. Flags: `--no-mirror` (skip the settings step), `--no-handoff` (skip SWAP_HANDOFF.md capture), `--note "<text>"` (context for the handoff, max 240 chars), `--force` (swap even when the account check reads `MISMATCH`), `--new` (allow a tag that is not in `[accounts]` and has no folder). Ends with the same closing line as `launch`. Exit `0` swapped, `1` refused (a `MISMATCH`, an unconfigured tag, `update` running, the app not where detection looks), an instance would not quit, or `open` failed (every instance was quit; run `launch <tag>`). |
-| `launch <tag> [--force] [--new]` | ADDITIVE launch. Spawns target without quitting others; use for side-by-side mode. Refuses on an account-check `MISMATCH` unless `--force`, a tag neither configured nor on disk unless `--new` (see § New tags), and while `update` runs. Brings the new window to the front and ends with `tag=<tag> pid=<pid> front=yes\|no account=<label\|unrecognized\|unknown> status=<match\|MISMATCH\|unknown>`; see § The window in front. Exit `0` launched, `1` refused (nothing opened). |
+| `launch <tag> [--force] [--new]` | ADDITIVE launch. Spawns target without quitting others; use for side-by-side mode. A tag that is already running is never opened a second time: its running instance is brought to the front instead. Refuses on an account-check `MISMATCH` unless `--force`, a tag neither configured nor on disk unless `--new` (see § New tags), while `update` runs, and when it can't tell whether the tag is running (`--force` doesn't override that). Brings the window to the front and ends with `tag=<tag> pid=<pid> front=yes\|no account=<label\|unrecognized\|unknown> status=<match\|MISMATCH\|unknown>`; see § The window in front. Exit `0` launched or used the running instance, `1` refused (nothing opened). |
 | `update [--yes]` | Install the waiting app update: list the instances it will close, ask (`--yes` skips), close them through the quit path, wait for the install, reopen the same tags, print the version before and after. Exit `0` installed or nothing staged, `1` version unchanged, `2` refused (or stopped by an instance it didn't list), `3` a tag did not reopen, `130` interrupted. See § App updates. |
 | `reopen` | Reopen every tag recorded as closed by the app's updater, each on its own profile; never a tag that is already running, nor `primary` a second time after the updater reopened it. Tags closed for an unknown reason are named with a `launch` command instead. Exit `0` reopened (or nothing to reopen), `2` refused, `3` a tag did not reopen. See § When Claude closes windows on its own. |
 | `signin <tag> [--quit-others] [--yes] [--timeout <s>] [--settle <s>] [--new]` (or `login`) | Sign one tag in. Other instances stay open by default; afterwards it checks that no other profile's account changed (a change is detected after the fact, not prevented), and reports `match`, `MISMATCH` or `unknown` for the tag. `--quit-others` signs in with nothing else open. Exit `0`/`1`/`3` for the tag, `2` refused, `4` another profile changed. See § Signing in a tag. |
@@ -792,7 +807,7 @@ non-ASCII characters are rejected (prevents shell injection in the
 - Tag regex `^[a-z0-9-]{1,32}$` rejects shell-injection vectors in the `--user-data-dir` path argument.
 - Email validation in `add-account` is intentionally lightweight (not RFC-compliant): refuses whitespace, requires a `@` followed by a `.`.
 - `quit` uses PID-based tracking (`/bin/kill -0` per PID) rather than `pgrep -f` argv-pattern matching. The pattern-match approach is brittle when Anthropic ships new Electron flags; PID tracking is kernel-truth.
-- Every running-instance check (`list`, `quit`, `clone-prefs`, the swap handoff's source, the wait for the new instance after `launch` and `swap`, the check for tags Claude closed, and `reopen`) uses one matcher: a process is a Claude instance only when its first argument (argv[0]) is exactly `/Applications/Claude.app/Contents/MacOS/Claude`, so helper processes and other processes that merely mention that path are never counted or signalled. A profile folder is compared whole, so primary's `Claude` folder never matches a `Claude-<tag>` folder and `alt` never matches `alt-2`. `clone-prefs` refuses when it cannot tell whether its target is running.
+- Every running-instance check (`list`, `quit`, `clone-prefs`, `launch`'s check that its tag isn't already running, the swap handoff's source, the wait for the new instance after `launch` and `swap`, the check for tags Claude closed, and `reopen`) uses one matcher: a process is a Claude instance only when its first argument (argv[0]) is exactly `/Applications/Claude.app/Contents/MacOS/Claude`, so helper processes and other processes that merely mention that path are never counted or signalled. A profile folder is compared whole, so primary's `Claude` folder never matches a `Claude-<tag>` folder and `alt` never matches `alt-2`. `clone-prefs` and `launch` refuse when they cannot tell whether their target is running.
 - No plaintext tokens persist on disk under this script's authority. OAuth state lives in the macOS keychain (CLI surface) or Electron `safeStorage` per `--user-data-dir` (Mac-app surface).
 - `signin` compares every profile's identity before and after the sign-in without holding the value: `jq` writes it into a pipe that `shasum` reads, and only a salted SHA-256 digest comes back. The digests and the salt are never printed, logged, written to a file or passed to another program; history rows carry tags, status words and counts only.
 - The account check reads one non-secret value, `lastKnownAccountUuid`, from each profile's `config.json`. That file also holds the app's token caches, so `jq` reads it in place and only that one value (at most 36 characters, and only when it is shaped like an account id) reaches the script; no shell variable ever holds the file's contents, the file is never copied, and core dumps are turned off for the run. Nothing else in a profile is opened.
@@ -813,11 +828,10 @@ This script keeps its file operations tightly scoped. Specifically, it:
   there (Claude installed somewhere else), every check would read "nothing
   running", so each command whose safety rests on knowing which profiles
   are running refuses before it captures, quits, opens or writes any
-  profile, and names the path it expected: `swap`, `quit` and `clone-prefs` (exit
-  `1`), `signin`, `update` and every writing `prefs` verb (exit `2`). The
-  read-only reports (`list`, `identity`, `status`, `prefs diff`, `prefs sync
-  --dry-run`) and `launch`, which never relies on detection to avoid a
-  second process, print one warning line and carry on.
+  profile, and names the path it expected: `swap`, `quit`, `clone-prefs` and
+  `launch` (exit `1`), `signin`, `update` and every writing `prefs` verb (exit
+  `2`). The read-only reports (`list`, `identity`, `status`, `prefs diff`,
+  `prefs sync --dry-run`) print one warning line and carry on.
 
 ## Uninstall
 
