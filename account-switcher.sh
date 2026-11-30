@@ -2726,7 +2726,7 @@ unknown_tag_guard() {
   die "Tag '${tag}' is not in [accounts] and has no profile folder, so ${verb} would create a new, empty profile. No tag is configured in [accounts] of ${CONFIG_FILE}. If '${tag}' is a new tag on purpose: account-switcher ${verb} ${tag} --new"
 }
 
-# ---- launch (additive; H-1; never a second process on a profile, #54) ----
+# ---- launch (additive; H-1; never a second process on a profile, #54, #56)
 
 # open_tag_instance <tag> <user-data-dir> <first_launch: true|false>
 # The open path launch, signin (#7) and update's reopen (#10) share: starts a
@@ -7061,6 +7061,9 @@ SUBCOMMANDS (Mac desktop app management):
                          (and names any profile already running twice).
                          When it can't tell whether the tag is running, it
                          refuses and opens nothing.
+                         Two launches of the same tag at once open one
+                         instance: the second waits up to 30 s for the
+                         first, then uses its instance, or refuses.
                          Runs the account check (see identity) before it
                          opens or quits anything: on a MISMATCH it refuses
                          and opens nothing; --force launches anyway, with
