@@ -56,7 +56,9 @@ readonly MANAGED
 # holds while it writes; update-state.json is the switcher's record of the
 # app update it saw, and .update.lock the directory `update` holds while it
 # runs; open-tags.json is the switcher's record of the tags it opened and
-# the ones it found closed (#24); .DS_Store is Finder metadata.
+# the ones it found closed (#24); .launch-locks holds one directory per tag
+# that a launch holds while it opens that tag (#56); .DS_Store is Finder
+# metadata.
 OPERATOR_STATE=(
   config.toml
   swap-history.log
@@ -67,6 +69,7 @@ OPERATOR_STATE=(
   update-state.json
   open-tags.json
   .update.lock
+  .launch-locks
   .DS_Store
 )
 readonly OPERATOR_STATE
