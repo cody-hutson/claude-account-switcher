@@ -1698,10 +1698,15 @@ readonly UPDATE_STATE="${STORE}/update-state.json"
 readonly UPDATE_LOCK="${STORE}/.update.lock"
 readonly UPDATE_LOCK_STALE_S=600
 # Both locks (this one and the settings-sync lock of #11) go stale after 10
-# minutes.
+# minutes. A launch lock (#56) has no age limit: it counts as abandoned only
+# when its owner's PID is no longer running.
 readonly LOCK_STALE_S=$UPDATE_LOCK_STALE_S
 readonly PREFS_STATE="${STORE}/prefs-sync.json"
 readonly PREFS_LOCK="${STORE}/.prefs-sync.lock"
+# #56: one launch lock per tag, <LAUNCH_LOCKS>/<tag>, and how long a launch
+# waits for another launch of the same tag to finish.
+readonly LAUNCH_LOCKS="${STORE}/.launch-locks"
+readonly LAUNCH_LOCK_WAIT_S=30
 readonly UPDATE_TIMEOUT_DEFAULT=120
 readonly AS_VERSION_RE='^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$'
 readonly AS_UTC_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
@@ -1726,6 +1731,9 @@ LOCK_OWNED=""
 LOCK_STALE=1
 LOCK_AGE=""
 LOCK_PID=""
+# #56: the <launch lock>.clearing folder this run holds while it clears an
+# abandoned launch lock, so the EXIT trap can remove it.
+LAUNCH_CLEARING=""
 
 # _strip_controls <text>: prints <text> without its C0 control characters,
 # DEL, and C1 control characters (U+0080 to U+009F, in their UTF-8 form), so
@@ -2639,6 +2647,8 @@ _lock_release() {
   if ! "$AS_BIN_RM" -d "$dir" 2>/dev/null; then
     if [[ "$dir" == "$PREFS_LOCK" ]]; then
       warn "Could not remove the settings-sync lock $(_tilde_path "$dir"); remove it with: trash $(_tilde_path "$dir")"
+    elif [[ "$dir" == "${LAUNCH_LOCKS}/"* ]]; then
+      warn "Could not remove the launch lock $(_tilde_path "$dir"); remove it with: trash $(_tilde_path "$dir")"
     else
       warn "Could not remove the update lock $(_tilde_path "$dir"); remove it with: trash $(_tilde_path "$dir")"
     fi
@@ -2766,6 +2776,113 @@ _launch_use_running() {
   _launch_report "$tag" "" "$first"
 }
 
+# _launch_read_table <tag> (#54): reads the process table once and sets
+# LR_ROWS (the claude_instances rows), LR_RUNNING (the tag's PIDs, one per
+# line) and LR_RS (0 running, 1 not running). Dies, opening nothing, when it
+# can't tell whether the tag runs.
+LR_ROWS=""
+LR_RUNNING=""
+LR_RS=1
+_launch_read_table() {
+  local tag="$1" st=0
+  LR_ROWS=""
+  LR_RUNNING=""
+  LR_RS=0
+  LR_ROWS="$(claude_instances)" || st=$?
+  if [[ $st -ne 0 ]]; then
+    die "Can't tell whether '${tag}' is already running: the process table could not be read. Not launching, so no second instance is opened on its profile."
+  fi
+  LR_RUNNING="$(_tag_pids_from "$LR_ROWS" "$tag")" || LR_RS=$?
+  if [[ $LR_RS -eq 2 ]]; then
+    die "Can't tell whether '${tag}' is already running: an instance's profile is unknown (account-switcher list shows it). Not launching, so no second instance is opened on its profile."
+  fi
+}
+
+# _launch_lock_clear_abandoned <lock dir> <pid> (#56): removes a launch lock
+# whose owner is <pid>, a PID that is no longer running, and returns 0; or
+# returns 1 and removes nothing. Two runs can find the same abandoned lock at
+# once, and one of them may clear it and take a fresh lock before the other
+# acts. So clearing happens only inside <lock dir>.clearing (one mkdir, held
+# by one run at a time), after reading the owner again there: a lock another
+# run has just taken names a different, running PID, or none yet, and is
+# never removed. This is the one lock the switcher removes without having
+# taken it; a running owner, or one that can't be read, always means held.
+_launch_lock_clear_abandoned() {
+  local dir="$1" pid="$2" again="" cleared=1
+  "$AS_BIN_MKDIR" -m 700 "${dir}.clearing" 2>/dev/null || return 1
+  LAUNCH_CLEARING="${dir}.clearing"
+  if _lock_held "$dir"; then again="$LOCK_PID"; fi
+  if [[ "$again" == "$pid" ]] && ! "$AS_BIN_KILL" -0 "$pid" 2>/dev/null; then
+    "$AS_BIN_RM" -f "${dir}/owner" 2>/dev/null || :
+    if "$AS_BIN_RM" -d "$dir" 2>/dev/null; then cleared=0; fi
+  fi
+  "$AS_BIN_RM" -d "${dir}.clearing" 2>/dev/null || :
+  LAUNCH_CLEARING=""
+  return $cleared
+}
+
+# _launch_lock_acquire <tag> (#56): takes the tag's launch lock. Held by
+# another launch, it waits for that one to finish, polling every 0.5 s for up
+# to LAUNCH_LOCK_WAIT_S; a lock whose owner is no longer running is cleared
+# and taken. Still held at the limit, or impossible to make, it dies with
+# nothing opened. The number of polls is fixed, not read from the clock, so
+# a test's sleep fake drives the wait to its end.
+_launch_lock_acquire() {
+  local tag="$1" dir polls n=0 said=0 gone=0 shown
+  dir="${LAUNCH_LOCKS}/${tag}"
+  shown="$(_tilde_path "$dir")"
+  "$AS_BIN_MKDIR" -p -m 700 "$LAUNCH_LOCKS" 2>/dev/null || :
+  polls=$((LAUNCH_LOCK_WAIT_S * 2))
+  while :; do
+    if _lock_take "$dir"; then return 0; fi
+    if ! _lock_held "$dir"; then
+      # Released between the two calls, or the lock can't be made at all.
+      gone=$((gone + 1))
+      if [[ $gone -ge 3 ]]; then
+        die "Could not create the launch lock ${shown}. Not launching '${tag}', so no second instance is opened on its profile."
+      fi
+      continue
+    fi
+    gone=0
+    if [[ "$LOCK_PID" =~ ^[0-9]+$ ]] && ! "$AS_BIN_KILL" -0 "$LOCK_PID" 2>/dev/null; then
+      if _launch_lock_clear_abandoned "$dir" "$LOCK_PID"; then
+        warn "Cleared the launch lock for '${tag}' left by PID ${LOCK_PID}, which is no longer running."
+        continue
+      fi
+    fi
+    if [[ $said -eq 0 ]]; then
+      info "Another launch of '${tag}' is opening it (PID ${LOCK_PID}); waiting up to ${LAUNCH_LOCK_WAIT_S} s for it to finish."
+      said=1
+    fi
+    if [[ $n -ge $polls ]]; then
+      die "Another launch of '${tag}' (PID ${LOCK_PID}) still holds the launch lock ${shown} after ${LAUNCH_LOCK_WAIT_S} s. Not launching, so no second instance is opened on its profile. If no launch of '${tag}' is running, remove the lock: trash ${shown}"
+    fi
+    "$AS_BIN_SLEEP" 0.5 2>/dev/null || :
+    n=$((n + 1))
+  done
+}
+
+# launch's EXIT trap (#56), set once it is about to open a tag: removes a
+# clearing hold and releases the launch lock, when this run has them.
+_launch_on_exit() {
+  local rc=$?
+  set +e
+  trap '' INT TERM
+  if [[ -n "$LAUNCH_CLEARING" ]]; then
+    "$AS_BIN_RM" -d "$LAUNCH_CLEARING" 2>/dev/null || :
+    LAUNCH_CLEARING=""
+  fi
+  _lock_release
+  exit "$rc"
+}
+
+# launch's INT/TERM trap (#56); the EXIT trap then releases the lock.
+_launch_on_signal() {
+  trap '' INT TERM
+  printf '\nInterrupted.\n' >&2
+  exit 130
+}
+
 cmd_launch() {
   local tag="" force="false" new="false" arg
   for arg; do
@@ -2804,25 +2921,34 @@ cmd_launch() {
   # opened; when it can't be told whether the tag runs, launch refuses.
   # --force overrides the #6 check only, never this one. One read of the
   # process table serves this check and the #24 observation below.
-  local rows st=0 running="" rs=0
-  rows="$(claude_instances)" || st=$?
-  if [[ $st -ne 0 ]]; then
-    die "Can't tell whether '${tag}' is already running: the process table could not be read. Not launching, so no second instance is opened on its profile."
-  fi
-  running="$(_tag_pids_from "$rows" "$tag")" || rs=$?
-  if [[ $rs -eq 2 ]]; then
-    die "Can't tell whether '${tag}' is already running: an instance's profile is unknown (account-switcher list shows it). Not launching, so no second instance is opened on its profile."
-  fi
+  _launch_read_table "$tag"
 
   # #24: an observation, after the #6 check so a refusal writes nothing.
-  _open_tags_observe_rows "$rows"
+  _open_tags_observe_rows "$LR_ROWS"
   open_tags_notice
 
   # #10, #24: one line while an app update is staged.
   update_wait_warning
 
-  if [[ $rs -eq 0 ]]; then
-    _launch_use_running "$tag" "$running"
+  if [[ $LR_RS -eq 0 ]]; then
+    _launch_use_running "$tag" "$LR_RUNNING"
+    return 0
+  fi
+
+  # #56: the tag is not running, so this run is about to open it. Another
+  # launch of the same tag may have read the table at the same moment, so
+  # take the tag's launch lock (waiting for another holder to finish), then
+  # look again under it: the check, the open and the wait for the new
+  # process all happen with the lock held, and it is released when this run
+  # ends. A running tag above never touches the lock. An update may have
+  # started during the wait, so its lock is checked again first.
+  trap _launch_on_exit EXIT
+  trap _launch_on_signal INT TERM
+  _launch_lock_acquire "$tag"
+  if _update_lock_held; then die "$(_update_lock_refusal launching)"; fi
+  _launch_read_table "$tag"
+  if [[ $LR_RS -eq 0 ]]; then
+    _launch_use_running "$tag" "$LR_RUNNING"
     return 0
   fi
 
