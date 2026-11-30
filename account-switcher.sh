@@ -221,7 +221,7 @@ readonly AS_TEST_STDIN_IS_TTY AS_TEST_STDOUT_IS_TTY AS_TEST_POLL_HOOK AS_TEST_PR
 # Bump on every change to this script. `install.sh --check` reads this line
 # from both the repo copy and the installed copy (without running either), so
 # keep it a single `readonly VERSION="..."` assignment.
-readonly VERSION="11.2.1"
+readonly VERSION="11.2.2"
 
 readonly STORE="${AS_STORE}"
 readonly CLAUDE_JSON="${AS_CLAUDE_JSON}"
@@ -1487,12 +1487,17 @@ readonly NEW_INSTANCE_WAIT_S=15
 # trailing colon (ASN:0x0-0x1d01d:). Only that trailing colon is removed
 # before `lsappinfo info -only pid` reads it: deleting every colon (tr -d ':')
 # also removes the "ASN:" prefix, and info then prints nothing (Stage 5 A-1).
+# info prints the PID in one of two forms, and the pattern reads both (#57):
+# "pid"=<n>, and, in shells running inside Claude, a reduced block that
+# ignores -only, shows NULL fields and puts the PID as `pid = <n>` partway
+# along a line. The character before "pid" may not be a letter, digit or
+# underscore, so a longer field name ending in "pid" is not read as the PID.
 front_pid() {
-  local asn="" line="" re='"pid"=([0-9]+)'
+  local asn="" line="" re='(^|[^[:alnum:]_])"?pid"?[[:space:]]*=[[:space:]]*([0-9]+)'
   asn="$("$AS_BIN_LSAPPINFO" front 2>/dev/null | "$AS_BIN_SED" 's/:$//')" || asn=""
   if [[ "$asn" != ASN:* ]]; then return 0; fi
   line="$("$AS_BIN_LSAPPINFO" info -only pid "$asn" 2>/dev/null)" || line=""
-  if [[ "$line" =~ $re ]]; then printf '%s\n' "${BASH_REMATCH[1]}"; fi
+  if [[ "$line" =~ $re ]]; then printf '%s\n' "${BASH_REMATCH[2]}"; fi
   return 0
 }
 
