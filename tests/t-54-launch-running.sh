@@ -119,7 +119,7 @@ case_running_tag_is_used() {
     assert_contains "$err" "$USING_A" &&
     assert_contains "$err" "$DOCK_HINT" &&
     assert_not_contains "$err" "Waiting up to" &&
-    assert_never_called sleep &&
+    assert_eq "$(count_lines "$(calls_of sleep)")" "1" "sleeps (the front check's one pause; the 15 s wait would make 30)" &&
     assert_not_contains "$(history_text)" "LAUNCH" &&
     assert_eq "$(marker_text)" "tag-b" "statusline marker (unchanged)"
   result "#54: launch tag-a with tag-a running -> no open, no LAUNCH row, PID 502 brought to the front, closing line names it" $?

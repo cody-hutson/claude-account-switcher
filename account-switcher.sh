@@ -401,7 +401,8 @@ tag_is_in_accounts() {
 #
 # Every running-instance check goes through one matcher, _claude_main_rows:
 # get_claude_pids (and so quit_all_claude), is_tag_running (clone-prefs),
-# detect_running_tag (the swap handoff) and cmd_list_instances.
+# _tag_pids_from (launch's running check, #54), detect_running_tag (the
+# swap handoff) and cmd_list_instances.
 #
 # A process is a Claude main process only when its argv[0] equals the app's
 # main binary, "${AS_APP_BUNDLE}/Contents/MacOS/Claude", exactly. A substring
@@ -568,9 +569,11 @@ kill_claude_processes() {
 #   1  none is, and every running instance's profile is known
 #   2  none is, but some instance's profile is unknown, or the process
 #      table could not be read: undetermined
-# clone-prefs treats 2 as "refuse and say why"; swap proceeds, because it
-# quits every instance first. Call it as `is_tag_running "$t" || rs=$?`: a
-# bare call that returns 1 or 2 ends the script under set -e.
+# clone-prefs treats 2 as "refuse and say why", and so does launch (#54,
+# through _tag_pids_from, which also gives it the PIDs); swap proceeds,
+# because it quits every instance first. Call it as
+# `is_tag_running "$t" || rs=$?`: a bare call that returns 1 or 2 ends the
+# script under set -e.
 #
 # This replaces is_instance_running_for_udd, whose live defect was a
 # substring match of "--user-data-dir=<folder>" against each command line:
@@ -582,15 +585,29 @@ kill_claude_processes() {
 # into "not running", but only once the filtered lines outgrow one pipe
 # buffer, which a real process table does not reach.
 is_tag_running() {
-  local want="$1" rows st=0 pid profile method unknown=0
-  [[ "$want" == "default" ]] && want="primary"
+  local rows st=0
   rows="$(claude_instances)" || st=$?
   [[ $st -eq 0 ]] || return 2
+  _tag_pids_from "$rows" "$1" > /dev/null || return $?
+  return 0
+}
+
+# _tag_pids_from <claude_instances rows> <tag>: prints the PID of every row
+# whose profile is <tag> ("default" is primary), one per line, in table
+# order, with is_tag_running's statuses: 0 at least one printed; 1 none, and
+# every row's profile is known; 2 none, and some row's profile is unknown.
+# launch (#54) reads the PIDs, so it can use a running instance and name a
+# profile that already runs twice. Call it as `x="$(_tag_pids_from …)" ||
+# rs=$?` for the same reason as is_tag_running.
+_tag_pids_from() {
+  local rows="$1" want="$2" pid profile method unknown=0 found=0
+  [[ "$want" == "default" ]] && want="primary"
   while IFS=$'\t' read -r pid profile method; do
     [[ -n "$pid" ]] || continue
-    if [[ "$profile" == "$want" ]]; then return 0; fi
+    if [[ "$profile" == "$want" ]]; then printf '%s\n' "$pid"; found=1; fi
     if [[ "$profile" == "unknown" ]]; then unknown=1; fi
   done <<< "$rows"
+  if [[ $found -eq 1 ]]; then return 0; fi
   if [[ $unknown -eq 1 ]]; then return 2; fi
   return 1
 }
@@ -602,15 +619,15 @@ is_tag_running() {
 # at the default install location. With the app installed anywhere else,
 # every running check would read "nothing running". So every command whose
 # safety rests on knowing whether a profile is running (swap, quit,
-# clone-prefs, signin, update and the writing prefs verbs) refuses, before it
-# captures, quits, opens or writes any profile, when that binary isn't there,
-# naming the path it expected, through its own refusal and exit code. (For
-# swap, quit and clone-prefs, main may trim the switcher's own history log
-# first; that touches no profile, handoff or app state.) The
-# read-only reports (list, identity, status, prefs diff, prefs sync
-# --dry-run) and launch, which uses the matcher only to find the new window
-# for its report, print one warning line and carry on. version and help read
-# no process table and report no running state, so they say nothing.
+# clone-prefs, launch, signin, update and the writing prefs verbs) refuses,
+# before it captures, quits, opens or writes any profile, when that binary
+# isn't there, naming the path it expected, through its own refusal and exit
+# code. (For swap, quit and clone-prefs, main may trim the switcher's own
+# history log first; that touches no profile, handoff or app state.) launch
+# joined them with #54: it now opens a tag only when the tag is not running.
+# The read-only reports (list, identity, status, prefs diff, prefs sync
+# --dry-run) print one warning line and carry on. version and help read no
+# process table and report no running state, so they say nothing.
 
 readonly APP_MAIN_BIN="${AS_APP_BUNDLE}/Contents/MacOS/Claude"
 
@@ -1604,17 +1621,21 @@ bring_to_front() {
   return 0
 }
 
-# _launch_report <tag> <pre-open PID list>: the end of launch and swap.
-# Waits for the new instance, brings it to the front, reads the #6 status
-# again (the same on-disk value the gate read, so a report, not a second
-# gate, and no second history row) and prints the closing line on stdout.
+# _launch_report <tag> <pre-open PID list> [<running PID>]: the end of
+# launch and swap. Waits for the new instance (or, given the PID of the
+# running instance launch uses instead of opening one, #54, takes that PID
+# and waits for nothing), brings it to the front, reads the #6 status again
+# (the same on-disk value the gate read, so a report, not a second gate, and
+# no second history row) and prints the closing line on stdout.
 _launch_report() {
-  local tag="$1" pre="$2" pid="" rung="none" front="no" st account line
-  info "Waiting up to ${NEW_INSTANCE_WAIT_S} s for the new '${tag}' instance..."
-  pid="$(wait_for_new_instance "$tag" "$pre" "$NEW_INSTANCE_WAIT_S")"
-  if [[ -n "$pid" ]]; then
+  local tag="$1" pre="$2" pid="${3:-}" rung="none" front="no" st account line
+  if [[ -z "$pid" ]]; then
+    info "Waiting up to ${NEW_INSTANCE_WAIT_S} s for the new '${tag}' instance..."
+    pid="$(wait_for_new_instance "$tag" "$pre" "$NEW_INSTANCE_WAIT_S")"
     # #24: its new PID was seen, so the tag is running (a closure clears).
-    _open_tags_back "$tag"
+    if [[ -n "$pid" ]]; then _open_tags_back "$tag"; fi
+  fi
+  if [[ -n "$pid" ]]; then
     rung="$(bring_to_front "$pid")"
     if [[ "$rung" != "none" ]]; then
       front="yes"
@@ -2690,7 +2711,7 @@ unknown_tag_guard() {
   die "Tag '${tag}' is not in [accounts] and has no profile folder, so ${verb} would create a new, empty profile. No tag is configured in [accounts] of ${CONFIG_FILE}. If '${tag}' is a new tag on purpose: account-switcher ${verb} ${tag} --new"
 }
 
-# ---- launch (additive; H-1) ----------------------------------------------
+# ---- launch (additive; H-1; never a second process on a profile, #54) ----
 
 # open_tag_instance <tag> <user-data-dir> <first_launch: true|false>
 # The open path launch, signin (#7) and update's reopen (#10) share: starts a
@@ -2718,6 +2739,28 @@ open_tag_instance() {
   _open_tags_add "$tag"
 }
 
+# _launch_use_running <tag> <its running PIDs, one per line> (#54): the end
+# of a launch whose tag is already running. Names a profile that already
+# runs more than once, uses the first instance (table order), and ends with
+# launch's closing line. Opens nothing and writes no LAUNCH row or marker:
+# no instance was started, and the marker names the target of the last
+# launch or swap that opened one.
+_launch_use_running() {
+  local tag="$1" pids="$2" pid first="" n=0 list=""
+  while IFS= read -r pid; do
+    [[ -n "$pid" ]] || continue
+    n=$((n + 1))
+    [[ -n "$first" ]] || first="$pid"
+    list="${list:+${list} }${pid}"
+  done <<< "$pids"
+  if [[ $n -gt 1 ]]; then
+    warn "${n} instances are running for '${tag}' (PIDs ${list}), and each one runs that profile's sessions. Quit all but one so each session runs once."
+  fi
+  info "Using the running instance for '${tag}' (PID ${first}); not opening another."
+  info "If its window doesn't show, click its icon in the Dock to open one."
+  _launch_report "$tag" "" "$first"
+}
+
 cmd_launch() {
   local tag="" force="false" new="false" arg
   for arg; do
@@ -2740,21 +2783,43 @@ cmd_launch() {
   if _update_lock_held; then die "$(_update_lock_refusal launching)"; fi
   unknown_tag_guard "$tag" "$new" launch
 
+  # #54: launch rests on knowing whether the tag is running (below), so with
+  # the app binary missing, when nothing could be seen running, it refuses,
+  # before the #6 check writes its row, as swap does.
+  app_binary_present || die "$(app_binary_refusal "launched")"
+
   # #6: check the account the profile records before opening anything. A
   # MISMATCH refuses here (--force overrides); unknown proceeds with a hint.
   identity_gate "$tag" "$force" launch
 
+  # #54: never a second process on a profile that already has one. `open -n`
+  # always starts a new process, and the app doesn't refuse a second
+  # instance on the same --user-data-dir; two of them resume the same
+  # sessions, so every session would run twice. A running tag is used, not
+  # opened; when it can't be told whether the tag runs, launch refuses.
+  # --force overrides the #6 check only, never this one. One read of the
+  # process table serves this check and the #24 observation below.
+  local rows st=0 running="" rs=0
+  rows="$(claude_instances)" || st=$?
+  if [[ $st -ne 0 ]]; then
+    die "Can't tell whether '${tag}' is already running: the process table could not be read. Not launching, so no second instance is opened on its profile."
+  fi
+  running="$(_tag_pids_from "$rows" "$tag")" || rs=$?
+  if [[ $rs -eq 2 ]]; then
+    die "Can't tell whether '${tag}' is already running: an instance's profile is unknown (account-switcher list shows it). Not launching, so no second instance is opened on its profile."
+  fi
+
   # #24: an observation, after the #6 check so a refusal writes nothing.
-  open_tags_observe
+  _open_tags_observe_rows "$rows"
   open_tags_notice
 
   # #10, #24: one line while an app update is staged.
   update_wait_warning
 
-  # #9: launch never uses detection to avoid a second process (it always
-  # opens a new one), only to find the new window for its report, so a
-  # missing app binary is a warning here, not a refusal.
-  app_binary_warn
+  if [[ $rs -eq 0 ]]; then
+    _launch_use_running "$tag" "$running"
+    return 0
+  fi
 
   local udd
   udd=$(udd_for_tag "$tag")
@@ -6860,6 +6925,11 @@ SUBCOMMANDS (Mac desktop app management):
   launch <tag> [--force] [--new]
                          ADDITIVE launch. Spawns target instance WITHOUT
                          quitting others. Use for running both side-by-side.
+                         When the tag is already running it opens no second
+                         instance: it brings the running one to the front
+                         (and names any profile already running twice).
+                         When it can't tell whether the tag is running, it
+                         refuses and opens nothing.
                          Runs the account check (see identity) before it
                          opens or quits anything: on a MISMATCH it refuses
                          and opens nothing; --force launches anyway, with
@@ -7109,6 +7179,7 @@ EXAMPLES:
   # Additive launch (run both side-by-side; e.g. for parallel work)
   account-switcher launch primary
   account-switcher launch backup
+  account-switcher launch backup              # already running: brought forward, not opened twice
   account-switcher list                       # see both running
 
   # Account check: is each tag's profile on the account it should be?

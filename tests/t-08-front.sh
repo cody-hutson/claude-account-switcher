@@ -159,9 +159,11 @@ add_instance() {
 # ---- launch: the ladder --------------------------------------------------------
 
 case_launch_setfront() {
-  # primary and tag-a run, and an older tag-b process (503) is in the table:
-  # the wait must take only the PID the launch started.
-  scenario ps-three.txt
+  # primary (501) and tag-a (502) run: the wait must take only the PID the
+  # launch started. (Until #54 the table also held an older tag-b process,
+  # 503; a running tag-b is now used, not opened again, which t-54 covers.)
+  scenario ps-primary-only.txt
+  add_instance 502 tag-a
   AS_FAKE_FRONT_AFTER_SETFRONT=target
   export AS_FAKE_FRONT_AFTER_SETFRONT
   run_switcher launch tag-b
@@ -175,10 +177,11 @@ case_launch_setfront() {
     assert_eq "$out" "$want" "stdout (the closing line only)" &&
     assert_called lsappinfo $'\tinfo\t-only\tpid\tASN:0x0-0x'"${asn_hex}" &&
     assert_not_contains "$(calls_of lsappinfo)" $'\tASN:0x0-0x'"${asn_hex}:" &&
-    assert_not_contains "$(calls_of lsappinfo)" "#503" &&
+    assert_not_contains "$(calls_of lsappinfo)" "#501" &&
+    assert_not_contains "$(calls_of lsappinfo)" "#502" &&
     assert_contains "$err" "PID ${NEW_PID} is in front (setfront)." &&
     assert_call_order open lsappinfo
-  result "launch tag-b with other tags running: one open, the new PID (not the older 503), setfront verifies -> front=yes, tag, PID and label" $?
+  result "launch tag-b with other tags running: one open, the new PID (not the older 501 or 502), setfront verifies -> front=yes, tag, PID and label" $?
 }
 
 case_launch_ends_with_line() {
@@ -308,7 +311,8 @@ case_mismatch_refused() {
 
 case_account_words() {
   # One launch per account state; each starts a new PID, and every PID is
-  # brought to the front by setfront.
+  # brought to the front by setfront. Each launch starts from a table in
+  # which its tag is not running: a running tag is used, not opened (#54).
   scenario
   AS_FAKE_FRONT_AFTER_SETFRONT=target
   export AS_FAKE_FRONT_AFTER_SETFRONT
@@ -316,14 +320,17 @@ case_account_words() {
   run_switcher launch tag-b
   l1="$(last_line "$out")"; all="${all}${out}${err}"
   record tag-b "$ID_A"
+  set_ps_fixture ps-one-tag.txt
   AS_FAKE_OPEN_SPAWNS_PID=4243
   run_switcher launch tag-b --force
   l2="$(last_line "$out")"; all="${all}${out}${err}"
   record tag-b "$ID_X"
+  set_ps_fixture ps-one-tag.txt
   AS_FAKE_OPEN_SPAWNS_PID=4244
   run_switcher launch tag-b --force
   l3="$(last_line "$out")"; all="${all}${out}${err}"
   write_config "tag-b=${ID_B}"
+  set_ps_fixture ps-no-claude.txt
   AS_FAKE_OPEN_SPAWNS_PID=4245
   run_switcher launch tag-a
   l4="$(last_line "$out")"; all="${all}${out}${err}"
