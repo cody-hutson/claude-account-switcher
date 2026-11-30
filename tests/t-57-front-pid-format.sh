@@ -9,8 +9,9 @@
 # pattern never matched: front_pid printed nothing, so every launch, swap and
 # signin reported front=no, even with the window in front. The lsappinfo fake
 # prints that block word for word when AS_FAKE_LSAPPINFO_INFO_FORMAT=reduced.
-# Each case also checks the raw form the fake printed, so a case cannot pass
-# on the wrong form.
+# The front_pid cases also check the raw form the fake printed, so they
+# cannot pass on the wrong form; the bring_to_front and launch cases set the
+# same form through scenario but do not read the raw output.
 
 set -uo pipefail
 # shellcheck source=tests/lib.sh
