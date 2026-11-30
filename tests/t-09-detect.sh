@@ -441,7 +441,7 @@ case_app_missing_refuses() {
   AS_TEST_STDIN_IS_TTY=1
   export AS_TEST_STDIN_IS_TTY
   before="$(tree_digest "$HOME")"
-  for spec in "1|swap|tag-a|--no-handoff" "1|quit|--all" "1|clone-prefs|primary|tag-a" \
+  for spec in "1|swap|tag-a|--no-handoff" "1|quit|--all" "1|clone-prefs|primary|tag-a" "1|launch|tag-a" \
               "2|signin|tag-a|--yes" "2|update|--yes" "2|prefs|sync" "2|prefs|sync|tag-a" \
               "2|prefs|adopt|keep-awake|--from|tag-a" "2|prefs|review" "2|prefs|pin|tag-a|keep-awake" \
               "2|prefs|unpin|tag-a|keep-awake" "2|prefs|undo|tag-a" "2|reopen"; do
@@ -460,14 +460,14 @@ case_app_missing_refuses() {
   unset AS_TEST_STDIN_IS_TTY
   assert_eq "${bad# }" "" "commands that did not refuse as expected" &&
     assert_tree_unchanged "$HOME" "$before"
-  result "the app's main binary is not where detection looks -> swap, quit, clone-prefs (exit 1), signin, update, reopen and every writing prefs verb (exit 2) refuse naming the path, before reading the process table, signalling, opening or writing anything (HOME unchanged)" $?
+  result "the app's main binary is not where detection looks -> swap, quit, clone-prefs, launch (#54) (exit 1), signin, update, reopen and every writing prefs verb (exit 2) refuse naming the path, before reading the process table, signalling, opening or writing anything (HOME unchanged)" $?
 }
 
 case_app_missing_warns() {
   local bad="" spec n
   local -a args
   app_missing_scene
-  for spec in "list" "identity" "status" "prefs|diff" "prefs|sync|--dry-run" "launch|tag-a"; do
+  for spec in "list" "identity" "status" "prefs|diff" "prefs|sync|--dry-run"; do
     IFS='|' read -r -a args <<< "$spec"
     run_switcher "${args[@]}"
     n="$(n_lines_with "$err" "The Claude app's main binary is not at ${APP_MAIN_BIN}, where the switcher looks for running instances")"
@@ -478,11 +478,10 @@ case_app_missing_warns() {
       status) [[ "$rc" == "0" && "$out" == *"=== Claude Code Account Switcher"* ]] || bad="${bad} [status]=exit${rc}" ;;
       "prefs diff") [[ "$rc" == "1" && "$out" == *"Synced settings (the allowlist)"* ]] || bad="${bad} [prefs diff]=exit${rc}" ;;
       "prefs sync --dry-run") [[ "$rc" != "2" && "$err" == *"settings (dry run)"* ]] || bad="${bad} [prefs sync --dry-run]=exit${rc}" ;;
-      "launch tag-a") [[ "$rc" == "0" ]] && assert_called open "--user-data-dir=${AS_PROFILE_ROOT}/Claude-tag-a" > /dev/null || bad="${bad} [launch]=exit${rc}" ;;
     esac
   done
   assert_eq "${bad# }" "" "commands that did not warn once and carry on"
-  result "the app's main binary is not where detection looks -> list, identity, status, prefs diff, prefs sync --dry-run and launch print one warning line naming the path and carry on" $?
+  result "the app's main binary is not where detection looks -> list, identity, status, prefs diff and prefs sync --dry-run print one warning line naming the path and carry on (launch refuses since #54)" $?
 }
 
 # ---- No pgrep ----------------------------------------------------------------
