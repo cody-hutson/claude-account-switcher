@@ -12,8 +12,16 @@
 #   info -only pid <spec>     prints "pid"=<n> for ASN:0x0-0x<hex> (trailing
 #                             colon or not) and for #<pid>; for anything else
 #                             (an ASN whose colons were all deleted, say)
-#                             prints nothing, as lsappinfo does; exits 0
-#   setfront <spec>           puts $AS_FAKE_FRONT_AFTER_SETFRONT in front:
+#                             prints nothing, as lsappinfo does; exits 0.
+#                             $AS_FAKE_LSAPPINFO_INFO_FORMAT picks the form
+#                             (#57): unset or "quoted" prints "pid"=<n>;
+#                             "reduced" prints the block lsappinfo printed in
+#                             shells running inside Claude, word for word
+#                             with the PID swapped in (-only ignored, NULL
+#                             fields, "pid = <n>" partway along a line);
+#                             "reduced-nopid" prints that block without its
+#                             pid line
+#   setfront <spec>          puts $AS_FAKE_FRONT_AFTER_SETFRONT in front:
 #                             "target" means the PID <spec> names, a number
 #                             means that PID; unset or empty leaves the front
 #                             unchanged. Exits $AS_FAKE_ACTIVATE_RC (default 0)
@@ -76,7 +84,20 @@ case "${1:-}" in
       exit 99
     fi
     p="$(spec_pid "$4")"
-    [[ -n "$p" ]] && printf '"pid"=%s\n' "$p"
+    [[ -n "$p" ]] || exit 0
+    case "${AS_FAKE_LSAPPINFO_INFO_FORMAT:-quoted}" in
+      reduced|reduced-nopid)
+        printf '[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    bundle path=[ NULL ] \n    executable path=[ NULL ] \n'
+        if [[ "$AS_FAKE_LSAPPINFO_INFO_FORMAT" == "reduced" ]]; then
+          printf '    pid = %s !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n' "$p"
+        else
+          printf '    !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n'
+        fi
+        ;;
+      *)
+        printf '"pid"=%s\n' "$p"
+        ;;
+    esac
     exit 0
     ;;
   setfront)
