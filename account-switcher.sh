@@ -7209,10 +7209,10 @@ NOTES:
     Claude.app binary; different in-memory state).
   - Running instances are found by the app's main binary at
     ${APP_MAIN_BIN}. When it isn't there (Claude
-    installed somewhere else), swap, quit, clone-prefs, signin, update and the
-    writing prefs verbs refuse, naming that path, because they can't tell
-    which profiles are running; list, identity, status, prefs diff, prefs
-    sync --dry-run and launch print one warning line and carry on.
+    installed somewhere else), swap, quit, clone-prefs, launch, signin, update
+    and the writing prefs verbs refuse, naming that path, because they can't
+    tell which profiles are running; list, identity, status, prefs diff and
+    prefs sync --dry-run print one warning line and carry on.
   - To bring a new window forward, launch and swap try lsappinfo setfront,
     then an AppKit activation, then System Events, each for that PID. The
     System Events step may show a one-time macOS prompt asking to control
