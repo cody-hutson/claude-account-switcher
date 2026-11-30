@@ -76,7 +76,7 @@ from the repo root).
 The check is read-only. It skips your runtime state and never opens it:
 `config.toml`, `swap-history.log`, `swap-history.log.1`, `.statusline-marker`,
 `prefs-sync.json`, `.prefs-sync.lock`, `update-state.json`, `open-tags.json`,
-`.update.lock` and `.DS_Store`.
+`.update.lock`, `.launch-locks` and `.DS_Store`.
 
 To see which version is installed without the repo:
 
@@ -240,6 +240,18 @@ running (an instance whose profile is unknown, or a process table it can't
 read), it refuses with exit `1` and opens nothing; `account-switcher list`
 shows the instances. `--force` overrides only the account check, never this
 one.
+
+**Two launches of the same tag at once still open one instance.** A launch
+that finds the tag not running holds the tag's launch lock,
+`~/.claude/account-switcher/.launch-locks/<tag>`, while it looks again,
+opens the tag and waits for the new process. A second launch of the same
+tag that finds the lock held says `Another launch of '<tag>' is opening it
+(PID <n>); waiting up to 30 s for it to finish.`, then uses the instance the
+first one opened. If the lock is still held after 30 s, it refuses with exit
+`1` and opens nothing. A lock left by a launch that is no longer running
+(one that was killed, say) is cleared, with a warning naming its PID. A
+running tag never waits on the lock. Only `launch` takes it: `signin`,
+`swap` and `reopen` don't.
 
 To bring the window forward it tries, in order, and stops at the first that
 the check confirms: `lsappinfo setfront` for that process; an AppKit
@@ -781,7 +793,7 @@ non-ASCII characters are rejected (prevents shell injection in the
 | Subcommand | Action |
 |---|---|
 | `swap <tag> [flags]` | Quit current, run the settings step for the target (see § Settings sync between profiles), launch target. Flags: `--no-mirror` (skip the settings step), `--no-handoff` (skip SWAP_HANDOFF.md capture), `--note "<text>"` (context for the handoff, max 240 chars), `--force` (swap even when the account check reads `MISMATCH`), `--new` (allow a tag that is not in `[accounts]` and has no folder). Ends with the same closing line as `launch`. Exit `0` swapped, `1` refused (a `MISMATCH`, an unconfigured tag, `update` running, the app not where detection looks), an instance would not quit, or `open` failed (every instance was quit; run `launch <tag>`). |
-| `launch <tag> [--force] [--new]` | ADDITIVE launch. Spawns target without quitting others; use for side-by-side mode. A tag that is already running is never opened a second time: its running instance is brought to the front instead. Refuses on an account-check `MISMATCH` unless `--force`, a tag neither configured nor on disk unless `--new` (see § New tags), while `update` runs, and when it can't tell whether the tag is running (`--force` doesn't override that). Brings the window to the front and ends with `tag=<tag> pid=<pid> front=yes\|no account=<label\|unrecognized\|unknown> status=<match\|MISMATCH\|unknown>`; see § The window in front. Exit `0` launched or used the running instance, `1` refused (nothing opened). |
+| `launch <tag> [--force] [--new]` | ADDITIVE launch. Spawns target without quitting others; use for side-by-side mode. A tag that is already running is never opened a second time: its running instance is brought to the front instead. Two launches of the same tag at once open one instance: the second waits up to 30 s for the first, then uses its instance, or refuses (see § The window in front). Refuses on an account-check `MISMATCH` unless `--force`, a tag neither configured nor on disk unless `--new` (see § New tags), while `update` runs, and when it can't tell whether the tag is running (`--force` doesn't override that). Brings the window to the front and ends with `tag=<tag> pid=<pid> front=yes\|no account=<label\|unrecognized\|unknown> status=<match\|MISMATCH\|unknown>`; see § The window in front. Exit `0` launched or used the running instance, `1` refused (nothing opened). |
 | `update [--yes]` | Install the waiting app update: list the instances it will close, ask (`--yes` skips), close them through the quit path, wait for the install, reopen the same tags, print the version before and after. Exit `0` installed or nothing staged, `1` version unchanged, `2` refused (or stopped by an instance it didn't list), `3` a tag did not reopen, `130` interrupted. See § App updates. |
 | `reopen` | Reopen every tag recorded as closed by the app's updater, each on its own profile; never a tag that is already running, nor `primary` a second time after the updater reopened it. Tags closed for an unknown reason are named with a `launch` command instead. Exit `0` reopened (or nothing to reopen), `2` refused, `3` a tag did not reopen. See § When Claude closes windows on its own. |
 | `signin <tag> [--quit-others] [--yes] [--timeout <s>] [--settle <s>] [--new]` (or `login`) | Sign one tag in. Other instances stay open by default; afterwards it checks that no other profile's account changed (a change is detected after the fact, not prevented), and reports `match`, `MISMATCH` or `unknown` for the tag. `--quit-others` signs in with nothing else open. Exit `0`/`1`/`3` for the tag, `2` refused, `4` another profile changed. See § Signing in a tag. |
