@@ -221,7 +221,7 @@ readonly AS_TEST_STDIN_IS_TTY AS_TEST_STDOUT_IS_TTY AS_TEST_POLL_HOOK AS_TEST_PR
 # Bump on every change to this script. `install.sh --check` reads this line
 # from both the repo copy and the installed copy (without running either), so
 # keep it a single `readonly VERSION="..."` assignment.
-readonly VERSION="11.2.3"
+readonly VERSION="11.3.0"
 
 readonly STORE="${AS_STORE}"
 readonly CLAUDE_JSON="${AS_CLAUDE_JSON}"
@@ -4931,7 +4931,104 @@ cmd_clone_prefs() {
   info "Next 'swap ${target_tag}' will pick up the mirrored prefs."
 }
 
-# ---- quit (H-1) ----------------------------------------------------------
+# ---- quit (H-1; quit <tag>, #60) -----------------------------------------
+
+# #60: quit <tag>'s graceful step, NSRunningApplication's terminate: the
+# app's own Quit, asked of one process. The PID arrives as argv[0], never as
+# part of the code. In JXA a method with no arguments is called by reading
+# it as a property.
+# shellcheck disable=SC2016
+readonly AS_JXA_TERMINATE='function run(argv) {
+  ObjC.import("AppKit");
+  var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[0]));
+  if (app.isNil()) { return "absent"; }
+  return app.terminate ? "asked" : "refused";
+}'
+
+# _quit_pid_words <pid list>: "PID <n>" for one PID, "PIDs <n> <m>" for more.
+_quit_pid_words() {
+  case "$1" in
+    *" "*) printf 'PIDs %s' "$1" ;;
+    *) printf 'PID %s' "$1" ;;
+  esac
+}
+
+# _quit_tag <tag> (#60): closes that tag's instance and no other. Since
+# macOS 27.2.1 the Dock can show several instances on one icon, so a Dock
+# icon no longer names an account, and quit_all_claude's graceful step
+# (`tell application "Claude" to quit`) names the app, not a process. This
+# reads the process table once and takes the tag's PIDs (#9), then runs
+# quit_all_claude's ladder on those PIDs alone: an AppKit terminate to each
+# (the app's own Quit, so a "save changes?" prompt still shows), up to 15 s,
+# SIGTERM, SIGKILL, and a final check that ends with exit 1 naming any
+# survivor. Not running: one line, nothing signalled, exit 0. When it can't
+# tell which instance is the tag, it refuses with nothing signalled.
+_quit_tag() {
+  local tag="$1" rows st=0 pids rs=0 pid list="" p alive="" w=0
+  app_binary_present || die "$(app_binary_refusal "quit")"
+  rows="$(claude_instances)" || st=$?
+  if [[ $st -ne 0 ]]; then
+    die "Can't tell which instance is '${tag}': the process table could not be read. Nothing was quit."
+  fi
+  pids="$(_tag_pids_from "$rows" "$tag")" || rs=$?
+  if [[ $rs -eq 2 ]]; then
+    die "Can't tell which instance is '${tag}': an instance's profile is unknown (account-switcher list shows it). Nothing was quit."
+  fi
+  if [[ $rs -eq 1 ]]; then
+    info "'${tag}' is not running; nothing to quit."
+    return 0
+  fi
+  while IFS= read -r pid; do
+    [[ -n "$pid" ]] && list="${list:+${list} }${pid}"
+  done <<< "$pids"
+
+  # #24: the tag leaves the record before anything is signalled, so the app
+  # is never reported as having closed it. The PIDs are numbers, so word
+  # splitting is the point.
+  # shellcheck disable=SC2086
+  _open_tags_quitting $list
+
+  info "Asking '${tag}' ($(_quit_pid_words "$list")) to quit, as its Quit menu item does."
+  for p in $list; do
+    "$AS_BIN_OSASCRIPT" -l JavaScript -e "$AS_JXA_TERMINATE" "$p" > /dev/null 2>&1 || :
+  done
+
+  # M-4: up to 15 s for the graceful quit, as quit_all_claude allows.
+  while [[ $w -lt 15 ]]; do
+    _alive_pids "$pids" > /dev/null 2>&1 || break
+    "$AS_BIN_SLEEP" 1
+    w=$((w + 1))
+  done
+
+  alive="$(_alive_pids "$pids" 2>/dev/null || true)"
+  if [[ -n "$alive" ]]; then
+    alive="$(printf '%s' "$alive" | "$AS_BIN_TR" '\n' ' ')"
+    alive="${alive% }"
+    warn "'${tag}' ($(_quit_pid_words "$alive")) did not quit within 15 s; sending SIGTERM to it."
+    for p in $alive; do "$AS_BIN_KILL" -TERM "$p" 2>/dev/null || true; done
+    "$AS_BIN_SLEEP" 2
+  fi
+
+  alive="$(_alive_pids "$pids" 2>/dev/null || true)"
+  if [[ -n "$alive" ]]; then
+    alive="$(printf '%s' "$alive" | "$AS_BIN_TR" '\n' ' ')"
+    alive="${alive% }"
+    warn "'${tag}' ($(_quit_pid_words "$alive")) is resisting SIGTERM; sending SIGKILL to it."
+    for p in $alive; do "$AS_BIN_KILL" -KILL "$p" 2>/dev/null || true; done
+    "$AS_BIN_SLEEP" 1
+  fi
+
+  alive="$(_alive_pids "$pids" 2>/dev/null || true)"
+  if [[ -n "$alive" ]]; then
+    alive="$(printf '%s' "$alive" | "$AS_BIN_TR" '\n' ' ')"
+    alive="${alive% }"
+    die "'${tag}' ($(_quit_pid_words "$alive")) is still running after SIGKILL."
+  fi
+
+  _swap_log_ensure
+  printf '[%s] QUIT tag=%s by=quit\n' "$("$AS_BIN_DATE" -u +%Y-%m-%dT%H:%M:%SZ)" "$tag" >> "$SWAP_LOG"
+  ok "Quit '${tag}' ($(_quit_pid_words "$list")). No other instance was touched."
+}
 
 cmd_quit() {
   local target="${1:-all}"
@@ -4945,10 +5042,9 @@ cmd_quit() {
       printf '[%s] QUIT_ALL tags=%s by=quit\n' "$("$AS_BIN_DATE" -u +%Y-%m-%dT%H:%M:%SZ)" "${QUIT_TAGS:-none}" >> "$SWAP_LOG"
       ;;
     *)
-      # H-1: Reject malformed tags even though per-tag quit is not yet
-      # implemented (avoids leaking implementation details via error path).
+      # #60: one tag's instance, and no other.
       validate_tag "$target"
-      die "Per-tag quit not yet supported (would require PID-to-udd matching). Use 'quit --all' or Cmd+Q in the target window."
+      _quit_tag "$target"
       ;;
   esac
 }
@@ -7208,6 +7304,14 @@ SUBCOMMANDS (Mac desktop app management):
                            - SIGKILL via PID list (last resort)
                            - Final check by PID list (die if alive).
 
+  quit <tag>             Quit only that tag's instance; no other is
+                         signalled. Asks its process to quit as its own
+                         Quit menu item does, then escalates on its PIDs
+                         alone (15s, SIGTERM, SIGKILL, final check). A tag
+                         that isn't running: nothing to do (exit 0). When it
+                         can't tell which instance is the tag, it refuses
+                         and signals nothing (exit 1).
+
   update [--yes]         Install the staged Claude app update. Every tag
                          runs the same app, and its updater installs only
                          once every instance is closed. update lists each
@@ -7326,6 +7430,7 @@ EXAMPLES:
 
   # Cleanup
   account-switcher quit --all                 # quit all instances
+  account-switcher quit backup                # quit only backup's instance
 
   # A staged app update (list shows it): close every instance, install,
   # reopen the same tags

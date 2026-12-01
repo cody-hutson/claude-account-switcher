@@ -659,6 +659,7 @@ run sends every disagreement to review, never to a whole-file copy.
 | `prefs pin`, `prefs unpin` | not touched | not touched | pins | `PREFS_PIN` |
 | `prefs undo <tag> [--whole-file]` | updates `<tag>`; removes a key the last sync added | read for `--whole-file`, and kept | undone keys need review; undo record cleared | `PREFS_UNDO` |
 | `quit`, `list`, `status`, `config`, `add-account`, `help` | not touched | not touched | not touched | as before |
+| `quit <tag>` | not touched | not touched | not touched | `QUIT tag=<tag> by=quit` (none when the tag wasn't running) |
 
 **Nothing deletes.** No command removes a profile's settings file, a key in
 it, or a prior copy, with one stated exception: `prefs undo <tag>` removes a
@@ -806,7 +807,8 @@ non-ASCII characters are rejected (prevents shell injection in the
 | `prefs adopt <key-id> --from <tag>` | Make `<tag>`'s value the fleet value. Exit `0`, `1` a profile skipped, `2` refused. |
 | `prefs pin <tag> <key-id>\|--all`, `prefs unpin …` | Keep a key (or a whole profile) different on purpose. Exit `0`, `2` refused. |
 | `prefs undo <tag> [--whole-file]` | Reverse the last sync to `<tag>`, key by key: a key it changed goes back, a key it added is removed. Exit `0`, `1` nothing to restore, `2` refused. |
-| `quit [--all]` | Quit every running Claude instance. A bare `quit` does the same as `quit --all`. To close one window, press Cmd+Q in it: `quit <tag>` is refused. Graceful → SIGTERM → SIGKILL escalation. |
+| `quit [--all]` | Quit every running Claude instance. A bare `quit` does the same as `quit --all`. Graceful → SIGTERM → SIGKILL escalation. |
+| `quit <tag>` | Quit only that tag's instance; no other instance is signalled. It asks that process to quit the way its own Quit menu item does (an AppKit terminate, so a "save changes?" prompt still shows), then escalates on that tag's PIDs alone: up to 15 s, SIGTERM, SIGKILL, and a final check that exits `1` naming any survivor. A profile running twice has both instances quit. A tag that isn't running: exit `0`, nothing signalled. When it can't tell which instance is the tag (one of unknown profile, or a process table it can't read): exit `1`, nothing signalled. Use it rather than the Dock: since macOS 27.2.1 the Dock can show several Claude instances on one icon, so an icon no longer says which account it is. |
 | `list` (or `instances`) | Show running instances + configured profile dirs. Each instance row gives its tag and how the tag was found: `via=argv` (its `--user-data-dir`), `via=flagless` (the only instance started without one, which is primary) or `via=lsof` (the one profile folder it holds open). When none of these settles it, the row reads `tag=unknown via=none` rather than guessing `primary`. Profile folders whose tag is not in `[accounts]` are marked `unconfigured` (never deleted). The tags the switcher opened that Claude closed without it follow the instances, each with its cause and when it was last seen. The last block shows the installed app version, the staged one (or `none`, or `unknown`) and how long it has waited, with a warning while an update is staged and an instance is open. |
 | `status [--show-ids]` | Show the CLI account (`~/.claude.json`) by its `[accounts]` label, or `unknown`, plus the keychain subscription. `--show-ids` adds the email and account id, at a terminal only (otherwise exit `2`, nothing printed). |
 | `config show` | Display the active config.toml. |

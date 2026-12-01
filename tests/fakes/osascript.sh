@@ -7,6 +7,12 @@
 #       With AS_FAKE_QUIT=graceful every app quits: alive.txt is emptied and
 #       the process table ($AS_FIXTURE_PS) is replaced by
 #       $AS_FIXTURE_PS_AFTER_QUIT. Otherwise nothing changes.
+#   the AppKit quit of one process (-l JavaScript, a script naming
+#   NSRunningApplication and terminate; #60)
+#       Records "osascript<TAB>TERMINATE<TAB><pid>" (the PID is the last
+#       argument). With AS_FAKE_TERMINATE=graceful that process quits: its
+#       PID leaves alive.txt and its row leaves the process table. Otherwise
+#       nothing changes (the app ignored the request).
 #   the AppKit activation (-l JavaScript, a script naming NSRunningApplication)
 #       Records "osascript<TAB>ACTIVATE<TAB>appkit<TAB><pid>" (the PID is the
 #       last argument) and puts $AS_FAKE_FRONT_AFTER_APPKIT in front.
@@ -34,6 +40,7 @@ for arg; do
     "-l|JavaScript") lang="js" ;;
     "-e|"*" to quit") kind="quit" ;;
     "-e|"*"System Events"*) kind="system-events" ;;
+    "-e|"*NSRunningApplication*terminate*) [[ "$lang" == "js" ]] && kind="terminate" ;;
     "-e|"*NSRunningApplication*) [[ "$lang" == "js" ]] && kind="appkit" ;;
   esac
   prev="$arg"
@@ -56,6 +63,28 @@ activate() {
   fi
   exit "${AS_FAKE_ACTIVATE_RC:-0}"
 }
+
+if [[ "$kind" == "terminate" ]]; then
+  [[ $last =~ $pid_re ]] || last=""
+  printf 'osascript\tTERMINATE\t%s\n' "$last" >> "$log"
+  if [[ -n "$last" && "${AS_FAKE_TERMINATE:-}" == "graceful" ]]; then
+    rest=""
+    while IFS= read -r p || [[ -n "$p" ]]; do
+      [[ -z "$p" || "$p" == "$last" ]] && continue
+      rest="${rest}${p}"$'\n'
+    done < "${AS_TEST_ROOT}/alive.txt"
+    printf '%s' "$rest" > "${AS_TEST_ROOT}/alive.txt"
+    table="${AS_FIXTURE_PS:-${AS_TEST_ROOT}/ps.txt}"
+    rows=""
+    while IFS= read -r row || [[ -n "$row" ]]; do
+      first="${row#"${row%%[! ]*}"}"
+      [[ "${first%% *}" == "$last" ]] && continue
+      rows="${rows}${row}"$'\n'
+    done < "$table"
+    printf '%s' "$rows" > "$table"
+  fi
+  exit 0
+fi
 
 case "$kind" in
   appkit)        activate appkit "${AS_FAKE_FRONT_AFTER_APPKIT:-}" ;;
