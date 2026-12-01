@@ -7304,6 +7304,14 @@ SUBCOMMANDS (Mac desktop app management):
                            - SIGKILL via PID list (last resort)
                            - Final check by PID list (die if alive).
 
+  quit <tag>             Quit only that tag's instance; no other is
+                         signalled. Asks its process to quit as its own
+                         Quit menu item does, then escalates on its PIDs
+                         alone (15s, SIGTERM, SIGKILL, final check). A tag
+                         that isn't running: nothing to do (exit 0). When it
+                         can't tell which instance is the tag, it refuses
+                         and signals nothing (exit 1).
+
   update [--yes]         Install the staged Claude app update. Every tag
                          runs the same app, and its updater installs only
                          once every instance is closed. update lists each
@@ -7422,6 +7430,7 @@ EXAMPLES:
 
   # Cleanup
   account-switcher quit --all                 # quit all instances
+  account-switcher quit backup                # quit only backup's instance
 
   # A staged app update (list shows it): close every instance, install,
   # reopen the same tags
